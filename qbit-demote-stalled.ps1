@@ -48,7 +48,7 @@ if ($Username -ne "" -or $Password -ne "") {
             -Body @{ username = $Username; password = $Password } `
             -WebSession $session
 
-        if ($loginResponse -ne "Ok.") {
+        if ($loginResponse -and $loginResponse -ne "Ok.") {
             Write-Log "ERROR: Login failed ($loginResponse)."
             Write-Error "qBittorrent login failed ($loginResponse)."
             exit 1
@@ -67,11 +67,13 @@ if ($Username -ne "" -or $Password -ne "") {
 
 # 2. Fetch currently stalled downloading torrents
 try {
-    $torrents = @(Invoke-RestMethod `
+    $rawTorrents = Invoke-RestMethod `
         -Uri "$BaseUrl/api/v2/torrents/info?filter=stalled_downloading" `
         -Method Get `
         -Headers $headers `
-        -WebSession $session)
+        -WebSession $session
+    # Unroll explicitly for Windows PowerShell 5.1 Invoke-RestMethod array behavior
+    $torrents = @($rawTorrents | ForEach-Object { $_ })
 } catch {
     $status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
     if ($status -eq 401 -or $status -eq 403) {
@@ -104,13 +106,14 @@ if (Test-Path $StateFile) {
 
 $now = Get-UnixTime
 $waitSeconds = $WaitMinutes * 60
-$newState = @{}
+$newState = [ordered]@{}
 
 # Sort descending by priority so moving multiple stalled torrents down doesn't leapfrog
 $stalled = @($stalled | Sort-Object -Property priority -Descending)
 
 foreach ($t in $stalled) {
-    $hash = $t.hash
+    if (-not $t -or -not $t.hash) { continue }
+    $hash = [string]$t.hash
 
     if ($oldState.ContainsKey($hash)) {
         $elapsed = $now - $oldState[$hash]
@@ -145,5 +148,5 @@ foreach ($t in $stalled) {
 if ($newState.Count -eq 0) {
     "{}" | Set-Content -Path $StateFile -Encoding UTF8
 } else {
-    $newState | ConvertTo-Json | Set-Content -Path $StateFile -Encoding UTF8
+    [PSCustomObject]$newState | ConvertTo-Json | Set-Content -Path $StateFile -Encoding UTF8
 }
